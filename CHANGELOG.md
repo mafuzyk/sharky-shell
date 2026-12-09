@@ -8,6 +8,21 @@ rather than a separate preview track.
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-09
+
+### Added
+
+- Opt-in diagnostic previews in MCP `sharky_exec` and `sharky_session_exec` via `output.preview: "diagnostic"`. Failed Rust and pytest runs can show a short excerpt with original log line numbers. Default output and raw captures are unchanged.
+- Per-task parsed output in `parallel` and `workflow` when `output.parse` is set. A separate group budget bounds parsed output and reports omissions without dropping exit status or capture IDs.
+- The Rust CI job now checks 16 frozen Bash/POSIX compatibility fixtures.
+
+### Fixed
+
+- `sharky_read_capture` honors the advertised `offset` alias for `byte_offset`; conflicting values are rejected.
+- The interactive `preexec` hook fires once for a complete submission, not for an incomplete, invalid, or cancelled one.
+- Capability discovery reports partial support for `coproc` and `declare -n`. One-shot CLI examples put `--no-config` before `-c`.
+- The supervisor regression test waits until the child interpreter is ready before checking its descriptors; runtime supervision is unchanged.
+
 ## [0.1.2] - 2026-11-25
 
 ### Fixed
