@@ -155,12 +155,15 @@ fn gone_within(pid: i64, ms: u64) -> bool {
 /// Inode numbers of every `pipe:[...]` descriptor `pid` holds.
 fn pipe_inodes(pid: u32) -> Vec<String> {
     let mut inodes = Vec::new();
-    let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
-        return inodes;
-    };
-    for entry in entries.flatten() {
-        let Ok(target) = std::fs::read_link(entry.path()) else {
-            continue;
+    let entries = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap_or_else(|error| panic!("cannot inspect descriptors of {pid}: {error}"));
+    for entry in entries {
+        let entry = entry.expect("inspect descriptor entry");
+        let target = match std::fs::read_link(entry.path()) {
+            Ok(target) => target,
+            // Another test thread may close an ambient fd mid-snapshot.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => panic!("cannot read descriptor of {pid}: {error}"),
         };
         let target = target.to_string_lossy().into_owned();
         if let Some(rest) = target.strip_prefix("pipe:[")
@@ -540,19 +543,53 @@ fn a_cancel_is_honored_while_the_pump_queue_is_saturated() {
 /// child that inherits it can hold the pipe open and see wake-up bytes.
 #[test]
 fn a_forked_child_does_not_inherit_the_self_pipe() {
+    use nix::{
+        fcntl::OFlag,
+        sys::stat::Mode,
+        unistd::{mkdtemp, mkfifo},
+    };
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let dir = mkdtemp(&std::env::temp_dir().join("sharky-self-pipe-XXXXXX")).expect("temp dir");
+    let fifo = dir.join("gate");
+    mkfifo(&fifo, Mode::S_IRUSR | Mode::S_IWUSR).expect("create rendezvous FIFO");
     let ambient_pipes = pipe_inodes(std::process::id());
-    let mut session = Session::spawn(&[]);
+    let mut session = Session::spawn_with_env(&[], &[("SHARKY_TEST_GATE", fifo.to_str().unwrap())]);
     ready(&mut session);
 
-    // A background job keeps the forked interpreter alive while the parent test
-    // inspects it, and `$!` names it.
-    session.send(&exec_line("bg", "sleep 0.6 & echo $!"));
+    // Receiving `$!` only means fork returned in the parent. The background
+    // interpreter may not yet have run child_guard. A builtin reading the FIFO
+    // stays in that interpreter; a writer can connect only after its guard ran.
+    session.send(&exec_line(
+        "bg",
+        r#"read -r gate < "$SHARKY_TEST_GATE" & echo $!"#,
+    ));
     let response = session.json();
     assert_eq!(kind(&response), "result", "{response:?}");
     let background: u32 = text(get(&response, "stdout"))
         .trim()
         .parse()
         .expect("the request prints the background pid");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut writer = loop {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(OFlag::O_NONBLOCK.bits())
+            .open(&fifo)
+        {
+            Ok(writer) => break writer,
+            Err(error)
+                if error.raw_os_error() == Some(nix::libc::ENXIO) && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(error) => panic!("background interpreter did not reach its FIFO: {error}"),
+        }
+    };
+    // Both ends are now connected; no path is needed during the assertions.
+    std::fs::remove_file(&fifo).expect("unlink FIFO");
+    std::fs::remove_dir(&dir).expect("remove rendezvous directory");
 
     let session_pipes: Vec<String> = pipe_inodes(session.pid())
         .into_iter()
@@ -562,7 +599,7 @@ fn a_forked_child_does_not_inherit_the_self_pipe() {
         session_pipes.len() >= 2,
         "the session owns the self-pipe pair: {session_pipes:?}"
     );
-    // The child is still sleeping; the fds are inherited at fork time.
+    // The child is alive in the read builtin, not before its guard or after exit.
     let child_pipes = pipe_inodes(background);
     for inode in &session_pipes {
         assert!(
@@ -571,7 +608,8 @@ fn a_forked_child_does_not_inherit_the_self_pipe() {
         );
     }
 
-    // The child exits on its own; the session stays healthy.
+    writeln!(writer, "done").expect("release the background interpreter");
+    drop(writer);
     assert!(gone_within(i64::from(background), 3000));
     session.send(&exec_line("after", "echo alive"));
     let after = session.json();
