@@ -176,6 +176,7 @@ struct Group<'a> {
     session_cwd: String,
     /// Rendered-byte budget left for the whole response (design §6).
     budget: usize,
+    parsed_budget: usize,
     output_truncated: bool,
     started_tasks: usize,
 }
@@ -204,6 +205,7 @@ impl<'a> Group<'a> {
             captures,
             session_cwd,
             budget: limits.max_parallel_output_bytes,
+            parsed_budget: limits.max_parallel_output_bytes,
             output_truncated: false,
             started_tasks: 0,
         }
@@ -434,9 +436,10 @@ impl<'a> Group<'a> {
             self.limits,
             &mut self.budget,
         )?;
-        outcome.result.capture_id = self
-            .captures
-            .record(outcome.raw_stdout, outcome.raw_stderr);
+        super::attempt::commit_task_streams(
+            &mut outcome.result, task, self.captures, outcome.raw_stdout, outcome.raw_stderr,
+            &mut self.parsed_budget,
+        );
         if outcome.truncated {
             self.output_truncated = true;
         }

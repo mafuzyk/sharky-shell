@@ -178,6 +178,7 @@ struct Workflow<'a> {
     captures: &'a mut CaptureStore,
     session_cwd: String,
     budget: usize,
+    parsed_budget: usize,
     output_truncated: bool,
     started_tasks: usize,
     first_spawn: Option<Instant>,
@@ -224,6 +225,7 @@ impl<'a> Workflow<'a> {
             captures,
             session_cwd,
             budget: limits.max_parallel_output_bytes,
+            parsed_budget: limits.max_parallel_output_bytes,
             output_truncated: false,
             started_tasks: 0,
             first_spawn: None,
@@ -628,7 +630,10 @@ impl<'a> Workflow<'a> {
             self.output_truncated = true;
         }
         if let Some((raw_stdout, raw_stderr)) = raw_streams {
-            result.capture_id = self.captures.record(raw_stdout, raw_stderr);
+            super::attempt::commit_task_streams(
+                &mut result, &self.tasks[index].base, self.captures, raw_stdout, raw_stderr,
+                &mut self.parsed_budget,
+            );
         }
         let slot = &mut self.slots[index];
         result.duration_us = slot.total_duration_us;

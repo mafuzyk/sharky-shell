@@ -692,6 +692,16 @@ after it finishes — same as `exec`.
   documented; the budget bounds raw input, not the final line. Even with that
   overrun, 128 tasks × 4 MiB × 2 cannot turn into gigabytes of RSS: the retained
   output is still bounded by the budget.
+* **Structured output (also applies to workflow nodes).** A task's `output.parse`
+  uses the same formats and retained raw streams as `exec`, before grep, line
+  selection or preview truncation. Its task object includes `parsed`; no field
+  is added when the task never ran or no parser was requested. Workflow retries
+  return only the final attempt's parsed value.
+* Parsed values have a **separate ledger** of `max_parallel_output_bytes` per
+  group, charged on finalization by the compact UTF-8 JSON size of each complete
+  value. If it does not fit, the task has `parsed_omitted: "group_byte_limit"`
+  instead of partial data. This does not spend stream bytes, alter task status,
+  or remove the raw capture ID. Neither ledger caps the complete MCP envelope.
 * **No interleaving.** Each task writes to its own files; the parent writes
   exactly one JSON line at the end. There is no shared pipe, so no interleaving
   is possible even in principle, and a task cannot write to the protocol because

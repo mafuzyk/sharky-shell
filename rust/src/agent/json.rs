@@ -1853,6 +1853,14 @@ impl ParallelResult {
     }
 }
 
+/// A complete serialized parser value, or an explicit omission. Storing its
+/// encoded form bounds the group's retained parsed data by its byte budget.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TaskParsed {
+    Complete(String),
+    GroupByteLimit,
+}
+
 /// One task of a `type:"parallel"` response: the [`ExecResult`] field set plus
 /// `state`, `reason` and `error` (design §2.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1880,6 +1888,7 @@ pub struct TaskResult {
     pub pgid: Option<i64>,
     pub capture_id: Option<String>,
     pub projection: Option<ProjectionSummary>,
+    parsed: Option<TaskParsed>,
 }
 
 impl TaskResult {
@@ -1902,7 +1911,24 @@ impl TaskResult {
             pgid: None,
             capture_id: None,
             projection: None,
+            parsed: None,
         }
+    }
+
+    /// Charge only whole values. The closure avoids scanning more captures
+    /// once earlier finalized tasks have consumed the entire parsed budget.
+    pub(crate) fn set_parsed(&mut self, remaining: &mut usize, parse: impl FnOnce() -> Value) {
+        self.parsed = Some(if *remaining == 0 {
+            TaskParsed::GroupByteLimit
+        } else {
+            let encoded = parse().encode();
+            if encoded.len() > *remaining {
+                TaskParsed::GroupByteLimit
+            } else {
+                *remaining -= encoded.len();
+                TaskParsed::Complete(encoded)
+            }
+        });
     }
 
     fn encode_into(&self, out: &mut String) {
@@ -1964,6 +1990,14 @@ impl TaskResult {
         {
             out.push_str(",\"projection\":");
             projection.encode_into(out);
+        }
+        match &self.parsed {
+            Some(TaskParsed::Complete(encoded)) => {
+                out.push_str(",\"parsed\":");
+                out.push_str(encoded);
+            }
+            Some(TaskParsed::GroupByteLimit) => add_str(out, "parsed_omitted", "group_byte_limit"),
+            None => {}
         }
     }
 }

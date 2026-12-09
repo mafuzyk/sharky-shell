@@ -32,7 +32,7 @@ use super::json::{
 };
 use super::projection::{build_projection_summary, read_capture_for_projection};
 use super::protocol::{SandboxSpec, TaskRequest};
-use super::store::StoredStream;
+use super::store::{CaptureStore, StoredStream};
 use super::supervisor;
 use crate::shell::Shell;
 
@@ -302,6 +302,26 @@ impl Attempt {
             raw_stderr,
         })
     }
+}
+
+/// Commit the final task streams once. Parse retained bytes rather than the
+/// projected display; capture recording may itself trim its input to store limits.
+pub(crate) fn commit_task_streams(
+    result: &mut TaskResult,
+    task: &TaskRequest,
+    store: &mut CaptureStore,
+    stdout: StoredStream,
+    stderr: StoredStream,
+    parsed_budget: &mut usize,
+) {
+    if result.state != TaskState::SpawnError
+        && let Some(parser) = task.output.as_ref().and_then(|spec| spec.parse)
+    {
+        result.set_parsed(parsed_budget, || {
+            super::projection::parse_structured_output(parser, &stdout.bytes, &stderr.bytes)
+        });
+    }
+    result.capture_id = store.record(stdout, stderr);
 }
 
 // ------------------------------------------------------------------- spawning
