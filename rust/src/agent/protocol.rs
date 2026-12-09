@@ -885,13 +885,20 @@ pub(crate) fn decode_read_capture(
         Some(_) => return Err(reject(String::from("line_count must be an integer"))),
     };
 
-    let byte_offset = match value.get("byte_offset") {
-        None => None,
-        Some(Value::Int(n)) if *n >= 0 => Some(*n as usize),
-        Some(Value::Int(_)) => {
-            return Err(reject(String::from("byte_offset must not be negative")));
+    // Older MCP schemas advertised `offset`; both transports share this decoder.
+    let parse_offset = |key: &str| match value.get(key) {
+        None => Ok(None),
+        Some(Value::Int(n)) if *n < 0 => Err(reject(format!("{key} must not be negative"))),
+        Some(Value::Int(n)) => usize::try_from(*n)
+            .map(Some)
+            .map_err(|_| reject(format!("{key} is too large"))),
+        Some(_) => Err(reject(format!("{key} must be an integer"))),
+    };
+    let byte_offset = match (parse_offset("byte_offset")?, parse_offset("offset")?) {
+        (Some(a), Some(b)) if a != b => {
+            return Err(reject(String::from("byte_offset and offset must match")));
         }
-        Some(_) => return Err(reject(String::from("byte_offset must be an integer"))),
+        (canonical, alias) => canonical.or(alias),
     };
 
     let max_bytes = match value.get("max_bytes") {

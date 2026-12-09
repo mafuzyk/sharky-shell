@@ -689,3 +689,83 @@ fn mcp_tools_list_array_properties_define_items() {
 
     mcp.finish();
 }
+
+#[test]
+fn mcp_capture_byte_pages_roundtrip_and_validate_alias() {
+    let mut mcp = McpClient::spawn();
+    let run = mcp.call_tool(1, "sharky_exec", r#"{"command":"printf ABCDEFGH"}"#);
+    let cid = text(get(&run, "capture_id"));
+    let mut read = |id, fields: &str| {
+        mcp.call_tool(
+            id,
+            "sharky_read_capture",
+            &format!(r#"{{"capture_id":"{cid}","max_bytes":4,{fields}}}"#),
+        )
+    };
+    let first = read(2, r#""byte_offset":0"#);
+    let second = read(3, r#""offset":4"#);
+    assert_eq!(text(get(&first, "data")), "ABCD");
+    assert_eq!(text(get(&second, "data")), "EFGH");
+    assert_eq!(int(get(&second, "byte_offset")), 4);
+    assert_eq!(get(&first, "truncated").as_bool(), Some(true));
+    assert_eq!(get(&second, "truncated").as_bool(), Some(false));
+    for (id, selector) in [
+        (4, r#""byte_offset":4"#),
+        (5, r#""offset":4,"byte_offset":4"#),
+    ] {
+        assert_eq!(text(get(&read(id, selector), "data")), "EFGH");
+    }
+    assert_eq!(text(get(&read(6, r#""byte_offset":8"#), "data")), "");
+    assert_eq!(
+        text(get(&read(7, r#""grep":"absent","context":1"#), "data")),
+        ""
+    );
+    for selector in [
+        r#""byte_offset":0,"offset":4"#,
+        r#""offset":-1"#,
+        r#""byte_offset":4,"offset":"4""#,
+        r#""offset":0,"line_start":1"#,
+    ] {
+        mcp.send_ndjson(&format!(
+            r#"{{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{{"name":"sharky_read_capture","arguments":{{"capture_id":"{cid}",{selector}}}}}}}"#
+        ));
+        let response = mcp.recv_ndjson();
+        let result = get(&response, "result");
+        assert_eq!(
+            get(result, "isError").as_bool(),
+            Some(true),
+            "{selector}: {response:?}"
+        );
+        assert_eq!(
+            text(get(get(result, "structuredContent"), "code")),
+            "INVALID_REQUEST"
+        );
+    }
+    mcp.finish();
+}
+
+#[test]
+fn mcp_capture_schema_advertises_paging_and_line_selectors() {
+    let mut mcp = McpClient::spawn();
+    mcp.send_ndjson(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#);
+    let listed = mcp.recv_ndjson();
+    let tools = get(get(&listed, "result"), "tools").as_array().unwrap();
+    let tool = tools
+        .iter()
+        .find(|tool| tool.get("name").and_then(json::Value::as_str) == Some("sharky_read_capture"))
+        .expect("read_capture tool");
+    let props = get(get(tool, "inputSchema"), "properties");
+    for (name, ty) in [
+        ("byte_offset", "integer"),
+        ("offset", "integer"),
+        ("max_bytes", "integer"),
+        ("line_start", "integer"),
+        ("line_count", "integer"),
+        ("grep", "string"),
+        ("context", "integer"),
+        ("strip_ansi", "boolean"),
+    ] {
+        assert_eq!(text(get(get(props, name), "type")), ty, "{name}");
+    }
+    mcp.finish();
+}
