@@ -752,8 +752,6 @@ pub(crate) fn capabilities_value() -> crate::agent::json::Value {
     }
 
     let mut unsupported = vec![
-        "coproc",
-        "nameref_declare_n",
         "loadable_builtins",
         "restricted_shell",
         "select_loop",
@@ -797,7 +795,7 @@ pub(crate) fn capabilities_value() -> crate::agent::json::Value {
         ),
         (
             "one_shot_json".to_string(),
-            Value::String("sharky --json -c '<COMMAND>' --no-config".to_string()),
+            Value::String("sharky --no-config --json -c '<COMMAND>'".to_string()),
         ),
     ]);
 
@@ -852,6 +850,10 @@ pub(crate) fn capabilities_value() -> crate::agent::json::Value {
                 (
                     "partial".to_string(),
                     str_array(&[
+                        // The pipes work, but wait does not unset the coprocess variables.
+                        "coproc",
+                        // Ordinary references work; target names are not fully validated.
+                        "nameref_declare_n",
                         "parameter_expansion_flags",
                         "declare_attributes",
                         "interactive_compgen_less",

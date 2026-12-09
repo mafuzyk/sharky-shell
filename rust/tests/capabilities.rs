@@ -162,7 +162,15 @@ fn capabilities_json_matches_live_agent_ready_protocol_and_creates_no_files() {
         .get("unsupported")
         .and_then(json::Value::as_array)
         .expect("unsupported array");
-    assert!(unsupported.iter().any(|s| s.as_str() == Some("coproc")));
+    // bash_compat exercises functional coprocess pipes and nameref assignment.
+    // Neither feature implements all of Bash's semantics.
+    for id in ["coproc", "nameref_declare_n"] {
+        for bucket in ["supported", "partial", "unsupported"] {
+            let listed = syntax.get(bucket).and_then(json::Value::as_array).unwrap()
+                .iter().any(|feature| feature.as_str() == Some(id));
+            assert_eq!(listed, bucket == "partial", "{id} in {bucket}");
+        }
+    }
     assert!(unsupported.iter().any(|s| s.as_str() == Some("filesystem_sandbox")));
 
     let iso = caps.get("isolation_guarantees").expect("isolation_guarantees");
@@ -175,6 +183,25 @@ fn capabilities_json_matches_live_agent_ready_protocol_and_creates_no_files() {
     assert_eq!(iso.get("env_redaction_opt_in"), Some(&json::Value::Bool(true)));
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn discovery_examples_put_shell_options_before_the_command() {
+    // After -c COMMAND, the next word is $0, not another Sharky option.
+    let example = "sharky --no-config --json -c '<COMMAND>'";
+    for (args, section, field) in [
+        (&["capabilities", "--json"][..], "onboarding", "one_shot_json"),
+        (&["agent", "guide", "--json"][..], "entrypoints", "one_shot_command"),
+    ] {
+        let out = sharky(args);
+        assert!(out.status.success(), "{args:?}");
+        let doc = json::parse_line(&out.stdout).unwrap();
+        assert_eq!(
+            doc.get(section).and_then(|v| v.get(field)).and_then(json::Value::as_str),
+            Some(example),
+            "{args:?}",
+        );
+    }
 }
 
 #[test]

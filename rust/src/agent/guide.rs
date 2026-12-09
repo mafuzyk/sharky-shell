@@ -136,7 +136,7 @@ pub(crate) fn run(args: &[String]) -> i32 {
 pub(crate) fn build_json_value() -> Value {
     let protocol = ProtocolInfo::default();
     let entrypoints = Value::Object(vec![
-        ks("one_shot_command", "sharky --json -c '<COMMAND>' --no-config"),
+        ks("one_shot_command", "sharky --no-config --json -c '<COMMAND>'"),
         ks("one_shot_code", "sharky code -e '<PROGRAM>' --no-config"),
         ks(
             "session_stdio",
@@ -320,7 +320,7 @@ pub(crate) fn plain_text() -> String {
             sharky completions list --json  machine-readable list of builtins, ops, topics & MCP tools\n\
          \n\
          2. Entrypoints:\n\
-            sharky --json -c 'COMMAND' --no-config\n\
+            sharky --no-config --json -c 'COMMAND'\n\
             sharky code -e 'PROGRAM' [--args JSON] --no-config\n\
             sharky agent --stdio --no-config [--redact-env] [--state-file PATH]\n\
             sharky agent --socket PATH --no-config [--redact-env] [--state-file PATH]\n\
