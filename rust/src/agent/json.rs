@@ -1519,6 +1519,8 @@ pub struct ExecResult {
     pub capture_id: Option<String>,
     pub projection: Option<ProjectionSummary>,
     pub parsed: Option<Value>,
+    /// Only supplied for a requested diagnostic scan cut short by capture retention.
+    pub preview_prefix_only: Vec<String>,
     pub fs_delta: Option<FsDelta>,
 }
 
@@ -1544,6 +1546,7 @@ impl ExecResult {
             capture_id: None,
             projection: None,
             parsed: None,
+            preview_prefix_only: Vec::new(),
             fs_delta: None,
         }
     }
@@ -1586,6 +1589,11 @@ impl ExecResult {
         {
             out.push_str(",\"projection\":");
             projection.encode_into(&mut out);
+        }
+        if !self.preview_prefix_only.is_empty() {
+            out.push_str(",\"preview_prefix_only\":[");
+            write_quoted_list(&mut out, &self.preview_prefix_only);
+            out.push(']');
         }
         if let Some(parsed) = &self.parsed {
             out.push_str(",\"parsed\":");

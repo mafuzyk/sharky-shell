@@ -1732,8 +1732,9 @@ impl Session {
         result.pgid = pgid;
         result.stdout = stdout;
         result.stderr = stderr;
-        result.capture_id = self.captures.record(raw_stdout, raw_stderr);
         result.projection = projection::build_projection_summary(out_proj, err_proj);
+        self.apply_diagnostic_preview(request, &mut result, &raw_stdout, &raw_stderr);
+        result.capture_id = self.captures.record(raw_stdout, raw_stderr);
         result.parsed = parsed;
         result.fs_delta = fs_delta;
         if request.env_delta {
@@ -1746,6 +1747,20 @@ impl Session {
         self.save_state_file();
 
         RunOutcome::Ok(result)
+    }
+
+    fn apply_diagnostic_preview(
+        &self,
+        request: &protocol::ExecRequest,
+        result: &mut ExecResult,
+        stdout: &store::StoredStream,
+        stderr: &store::StoredStream,
+    ) {
+        if request.diagnostic_preview {
+            let limit = request.output.as_ref().and_then(|o| o.max_bytes)
+                .unwrap_or(1024).min(self.limits.max_capture_bytes);
+            projection::diagnostic_preview::apply(result, stdout, stderr, limit);
+        }
     }
 
     #[allow(clippy::result_large_err)]
@@ -2026,10 +2041,9 @@ impl Session {
         result.pgid = pgid;
         result.stdout = outcome.result.stdout;
         result.stderr = outcome.result.stderr;
-        result.capture_id = self
-            .captures
-            .record(outcome.raw_stdout, outcome.raw_stderr);
         result.projection = outcome.result.projection;
+        self.apply_diagnostic_preview(request, &mut result, &outcome.raw_stdout, &outcome.raw_stderr);
+        result.capture_id = self.captures.record(outcome.raw_stdout, outcome.raw_stderr);
         result.parsed = parsed;
         result.fs_delta = fs_delta;
         result.env_delta = if request.env_delta {

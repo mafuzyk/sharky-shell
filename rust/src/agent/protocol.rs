@@ -235,6 +235,7 @@ pub(crate) struct ExecRequest {
     pub(crate) cwd: Option<String>,
     pub(crate) env: Vec<(String, Option<String>)>,
     pub(crate) output: Option<OutputSpec>,
+    pub(crate) diagnostic_preview: bool, // only the two MCP foreground tools
     pub(crate) tty: bool,
     pub(crate) stream: bool,
     pub(crate) lock: Option<String>,
@@ -528,6 +529,23 @@ pub(crate) fn decode_exec(
     limits: &Limits,
     id: String,
 ) -> Result<ExecRequest, DecodeError> {
+    decode_exec_in(value, limits, id, false)
+}
+
+pub(crate) fn decode_mcp_exec(
+    value: &Value,
+    limits: &Limits,
+    id: String,
+) -> Result<ExecRequest, DecodeError> {
+    decode_exec_in(value, limits, id, true)
+}
+
+fn decode_exec_in(
+    value: &Value,
+    limits: &Limits,
+    id: String,
+    allow_preview: bool,
+) -> Result<ExecRequest, DecodeError> {
     let target = decode_target(value, &id, "")?;
 
     let stdin = decode_stdin(value, limits, &id)?;
@@ -585,7 +603,15 @@ pub(crate) fn decode_exec(
             Some(&id),
         ));
     }
-    let output = decode_output_spec(value, &id, "")?;
+    let mut output = decode_output_spec(value, &id, "", allow_preview)?;
+    let diagnostic_preview = value.get("output").and_then(|v| v.get("preview")).is_some();
+    if diagnostic_preview && let Some(spec) = output.as_mut() {
+        spec.max_bytes.get_or_insert(1024);
+        if spec.head_lines.is_none() && spec.tail_lines.is_none() {
+            spec.head_lines = Some(3);
+            spec.tail_lines = Some(3);
+        }
+    }
     let tty = decode_bool_flag(value, "tty", false, &id, "")?;
     let stream = decode_bool_flag(value, "stream", false, &id, "")?;
     let lock = decode_lock_name(value, &id, "")?;
@@ -602,6 +628,7 @@ pub(crate) fn decode_exec(
         cwd,
         env,
         output,
+        diagnostic_preview,
         tty,
         stream,
         lock,
@@ -719,6 +746,7 @@ fn decode_output_spec(
     value: &Value,
     request_id: &str,
     prefix: &str,
+    allow_preview: bool,
 ) -> Result<Option<OutputSpec>, DecodeError> {
     let Some(raw) = value.get("output") else {
         return Ok(None);
@@ -728,6 +756,18 @@ fn decode_output_spec(
     };
     if raw.as_object().is_none() {
         return Err(reject(format!("{prefix}output must be an object")));
+    }
+
+    if let Some(preview) = raw.get("preview") {
+        if !allow_preview {
+            return Err(reject(format!("{prefix}output.preview is only supported for MCP sharky_exec and sharky_session_exec")));
+        }
+        if preview.as_str() != Some("diagnostic") {
+            return Err(reject(format!("{prefix}output.preview must be 'diagnostic'")));
+        }
+        if raw.get("grep").is_some() || raw.get("context").is_some() {
+            return Err(reject(format!("{prefix}output.preview cannot be combined with grep or context")));
+        }
     }
 
     let strip_ansi = match raw.get("strip_ansi") {
@@ -1559,7 +1599,7 @@ fn decode_task(
     let env = decode_optional_env(value, request_id, &prefix)?;
 
     let env_delta = decode_bool_flag(value, "env_delta", false, request_id, &prefix)?;
-    let output = decode_output_spec(value, request_id, &prefix)?;
+    let output = decode_output_spec(value, request_id, &prefix, false)?;
     let tty = decode_bool_flag(value, "tty", false, request_id, &prefix)?;
     let sandbox = decode_sandbox(value, request_id, &prefix)?;
 

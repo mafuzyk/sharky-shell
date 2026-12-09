@@ -331,7 +331,7 @@ impl McpServer {
 
         let req_id = self.alloc_id("mcp-exec");
         let limits = self.target_session_mut(session_key.as_deref()).limits();
-        let mut decoded = match protocol::decode_exec(args, &limits, req_id) {
+        let mut decoded = match protocol::decode_mcp_exec(args, &limits, req_id) {
             Ok(req) => req,
             Err(err) => return (tool_err(err.code.as_str(), &err.message), true),
         };
@@ -1133,8 +1133,21 @@ fn tools_schema() -> Value {
                 ks("type", "object"),
                 ks(
                     "description",
-                    "Output projection ({strip_ansi, grep, context, head_lines, tail_lines, max_bytes, parse})",
+                    "Output projection (strip_ansi, grep, context, head_lines, tail_lines, max_bytes, parse). Diagnostic preview is opt-in for failed Rust/pytest runs, with log line numbers; default fallback: first/last 3 lines, 1024 bytes per stream. If retention cut off a scan, preview_prefix_only lists the affected streams. Cannot combine preview with grep/context.",
                 ),
+                kv("properties", Value::Object(vec![
+                    kv("strip_ansi", prop_bool("Strip ANSI escapes from the fallback text")),
+                    kv("grep", prop_str("Only lines matching this regular expression")),
+                    kv("context", prop_int("Context lines around grep matches")),
+                    kv("head_lines", prop_int("Lines from the start")),
+                    kv("tail_lines", prop_int("Lines from the end")),
+                    kv("max_bytes", prop_int("Maximum bytes of projected output per stream")),
+                    kv("parse", prop_str("cargo, git_status, pytest, rg, json, or lines")),
+                    kv("preview", Value::Object(vec![
+                        ks("type", "string"),
+                        kv("enum", Value::Array(vec![Value::String("diagnostic".into())])),
+                    ])),
+                ])),
             ]),
         ),
         ("tty", prop_bool("Allocate a pseudo-terminal on stdout/stdin")),

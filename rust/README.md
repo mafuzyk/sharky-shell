@@ -98,3 +98,17 @@ Conformance cases live in `conformance/cases/`, one command per file. Add one
 for every new feature: it is what keeps the port honest against the oracle.
 
 Porting notes and design decisions are in `PORTING.md`.
+
+## MCP diagnostic previews
+
+For a failing build, ask `sharky_exec` or `sharky_session_exec` for a short excerpt instead of guessing a grep pattern:
+
+```json
+{"command":"cargo check","output":{"preview":"diagnostic","max_bytes":256}}
+```
+
+Each stream gets its own byte budget. On nonzero exit, the first recognized Rust compiler error or pytest `FAILED path::test` line in each stream wins. A prefix like `stderr:L181` is the **line in the raw stream**, not a source location; up to four adjacent lines can supply the compiler's file/line, source text and caret. Results still carry the real status, raw byte totals and, when available, a `capture_id` for `sharky_read_capture`.
+
+If there is no usable excerpt (including success, binary data, unsupported diagnostics or an insufficient byte budget), the regular projection is returned. For this mode only, the fallback defaults to three head and three tail lines and a 1024-byte cap per stream. Explicit `head_lines`/`tail_lines` customize the fallback. `parse` remains independent; combining `preview` with `grep` or `context` is rejected. This byte cap is not a budget for parsed data or the full MCP envelope.
+
+Only the retained prefix (up to 4 MiB per stream) is scanned. If scanning a failed command did not cover a whole stream, `preview_prefix_only` lists its name. An incomplete final line at that boundary cannot be presented as a diagnostic. Omit `preview` for unchanged behavior. Batch tools do not accept the option.

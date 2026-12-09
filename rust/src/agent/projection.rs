@@ -5,6 +5,8 @@
 //! outcomes or true stream byte counts: raw byte counts remain truthful,
 //! failures never become successes, and binary streams stay raw base64.
 
+pub(super) mod diagnostic_preview;
+
 use std::borrow::Cow;
 
 use super::capture::{Capture, CaptureContent};
