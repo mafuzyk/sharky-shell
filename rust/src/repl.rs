@@ -107,8 +107,8 @@ pub fn run(shell: &mut Shell, private: bool) -> i32 {
                 // A Ctrl-C handled while the previous line was being edited (or
                 // between commands) must not abort the command about to start.
                 crate::signal::clear_interrupt();
-                shell.run_hook("preexec", std::slice::from_ref(&buffer));
-                let outcome = shell.eval_with(&buffer, || {
+                let outcome = shell.eval_with(&buffer, |shell| {
+                    shell.run_hook("preexec", std::slice::from_ref(&buffer));
                     let _ = term::write_stdout(&term::mark_command_start(&buffer));
                 });
                 shell.last_duration_ms = started.elapsed().as_millis() as u64;

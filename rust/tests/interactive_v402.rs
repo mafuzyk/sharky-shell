@@ -146,6 +146,40 @@ fn precmd_and_preexec_fire_in_interactive_pty() {
 }
 
 #[test]
+fn preexec_reports_only_complete_submissions_before_their_body() {
+    let sandbox = Sandbox::new(&[]);
+    let (child, master) = spawn_pty(&sandbox.dir);
+    let fd = master.as_raw_fd();
+    let mut writer = std::fs::File::from(master.try_clone().unwrap());
+    // The OSC 133 A marker is emitted on a fresh primary prompt, not editor redraws.
+    let primary = "\x1b]133;A\x1b\\";
+    let continuation = "... ";
+    let expect = |marker: &str| {
+        let seen = read_until(fd, marker, Duration::from_secs(5));
+        assert!(seen.contains(marker), "missing {marker:?} in {seen:?}");
+    };
+
+    expect(primary);
+    for (input, next) in [
+        ("preexec() { printf '<%s>\\n' \"$1\" >> events; }\r", primary),
+        ("if true; then\r", continuation),
+        ("printf 'body\\n' >> events; fi\r", primary),
+        ("if false; then\r", continuation),
+        ("\x03", primary), // discard an unfinished submission
+        ("fi\r", primary), // hard syntax error
+        (":\r", primary),
+    ] {
+        writer.write_all(input.as_bytes()).unwrap();
+        expect(next);
+    }
+
+    // Capture before cleanup: exit is itself a valid submission.
+    let events = std::fs::read_to_string(sandbox.dir.join("events")).unwrap();
+    finish_pty(child, &mut writer);
+    assert_eq!(events, "<if true; then\nprintf 'body\\n' >> events; fi>\nbody\n<:>\n");
+}
+
+#[test]
 fn complete_and_compgen_builtins_and_tab_menu_descriptions() {
     let sandbox = Sandbox::new(&[]);
     let out = sandbox.run(

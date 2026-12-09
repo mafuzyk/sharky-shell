@@ -763,7 +763,7 @@ impl Shell {
     }
 
     pub fn eval(&mut self, source: &str) -> Result<i32, parser::ParseError> {
-        self.eval_with(source, || {})
+        self.eval_with(source, |_| {})
     }
 
     /// Runs `source` one complete statement at a time, executing each as soon
@@ -846,13 +846,13 @@ impl Shell {
     pub fn eval_with(
         &mut self,
         source: &str,
-        before_run: impl FnOnce(),
+        before_run: impl FnOnce(&mut Self),
     ) -> Result<i32, parser::ParseError> {
         let program = parser::parse(source)?;
         if std::mem::take(&mut self.mark_tail_on_eval) {
             self.shlvl_tail = final_simple(&program);
         }
-        before_run();
+        before_run(self);
         Ok(match self.run_program(&program) {
             Flow::Status(code) | Flow::Exit(code) | Flow::Discard(code) | Flow::Return(code) => code,
             Flow::Interrupt => {
@@ -975,7 +975,7 @@ impl Shell {
     /// exactly once, when the driver finally calls `finish`.
     pub(crate) fn session_eval(&mut self, source: &str) -> Result<i32, parser::ParseError> {
         let started = std::time::Instant::now();
-        let outcome = self.eval_with(source, || {});
+        let outcome = self.eval_with(source, |_| {});
         let elapsed = started.elapsed();
         self.last_duration_ms = elapsed.as_millis() as u64;
         self.last_duration_us = elapsed.as_micros() as u64;
