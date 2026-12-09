@@ -19,6 +19,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - name: Check frozen shell compatibility fixtures
+        working-directory: rust
+        run: |
+          cargo build --locked --bin sharky --target-dir target
+          ../compatibility/run.sh check "$PWD/target/debug/sharky"
       - name: Test
         working-directory: rust
         # The differential suite needs the frozen Ruby tree; it is skipped here

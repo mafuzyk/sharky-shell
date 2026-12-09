@@ -74,7 +74,7 @@ side-effect files (an empty directory means "no files created").
 ## Commands
 
 There is no implicit Nix-store dash discovery. If `dash` is not in PATH, set
-`DASH_BIN` explicitly before any command that runs portable cases.
+`DASH_BIN` explicitly for `record` or `verify-refs`. The candidate-only `check` does not need dash.
 
 ```sh
 # Regenerate the baseline from references.
@@ -91,3 +91,19 @@ cd compatibility && ./run.sh check /path/to/sharky
 `TIMEOUT_BIN` and `CANDIDATE_ARGS` control the isolated run. `check` PASS/FAIL
 lines name the candidate, not the reference. `check` takes the path to an
 already-built Sharky binary.
+
+## CI
+
+The Rust workflow builds the candidate from `Cargo.lock` and runs `check` on
+pull requests and pushes to `main`. A fixture mismatch fails the job. CI uses
+the committed expectations; it never records new ones. This is separate from
+the differential tests against the legacy Ruby Sharky checkout, which is not
+available in CI.
+
+To reproduce the gate from the repository root:
+
+```sh
+cd rust
+cargo build --locked --bin sharky --target-dir target
+../compatibility/run.sh check "$PWD/target/debug/sharky"
+```
