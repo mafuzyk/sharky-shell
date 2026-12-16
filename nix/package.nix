@@ -8,11 +8,11 @@
 
 stdenv.mkDerivation (finalAttrs: {
   pname = "sharky";
-  version = "0.1.3";
+  version = "0.1.4";
 
   src = fetchurl {
     url = "https://github.com/mafuzyk/sharky-shell/releases/download/v${finalAttrs.version}/sharky-x86_64-unknown-linux-musl.tar.gz";
-    hash = "sha256-BQt2Wgk7Ajye0QqDoNgDxqakJ/PhE4WEvZnpN05EDKM=";
+    hash = "sha256-zcNoG8TfEkbRuQNK7+udENbZG3BUHOzjR/WoAkgizns=";
   };
 
   # The tarball has no top-level directory and carries a prebuilt binary.
