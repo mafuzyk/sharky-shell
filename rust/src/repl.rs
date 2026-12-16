@@ -62,7 +62,6 @@ pub fn run(shell: &mut Shell, private: bool) -> i32 {
                 let _ = term::write_stdout(&term::mark_command_end(code));
             }
             let _ = term::write_stdout(&term::mark_working_directory(&shell.cwd));
-            let _ = term::write_stdout(term::MARK_PROMPT_START);
             term::MARK_INPUT_START
         } else {
             ""

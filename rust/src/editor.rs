@@ -18,6 +18,7 @@ pub struct Editor {
     draft: String,
     kill: String,
     prefix_active: bool,
+    query_cursor: bool,
 }
 
 impl Editor {
@@ -27,6 +28,7 @@ impl Editor {
             draft: String::new(),
             kill: String::new(),
             prefix_active: false,
+            query_cursor: true,
         }
     }
 
@@ -57,6 +59,22 @@ impl Editor {
             .map(|text| text.replace(['\r', '\n'], ""))
             .filter(|text| !text.is_empty());
         let rprompt_width = rprompt_clean.as_deref().map(last_line_width).unwrap_or(0);
+        // Output without a trailing newline leaves the cursor mid-line. The
+        // editor redraws the prompt and input from column 0, so start the
+        // prompt on a fresh line when the terminal reports that column.
+        if self.query_cursor {
+            match term::cursor_position(std::time::Duration::from_millis(200)) {
+                Some((_, column)) => {
+                    if column > 1 {
+                        term::write_stdout("\r\n")?;
+                    }
+                }
+                None => self.query_cursor = false,
+            }
+        }
+        if !input_marker.is_empty() {
+            term::write_stdout(term::MARK_PROMPT_START)?;
+        }
         term::write_stdout(&prompt)?;
 
         let bindings = build_bindings(shell);

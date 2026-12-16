@@ -37,6 +37,48 @@ fn read_until(fd: RawFd, needle: &str, timeout: Duration) -> String {
     collected
 }
 
+fn read_until_with_cursor_replies(
+    fd: RawFd,
+    writer: &mut std::fs::File,
+    needle: &str,
+    replies: &[usize],
+    timeout: Duration,
+) -> (String, usize) {
+    let deadline = Instant::now() + timeout;
+    let mut collected = String::new();
+    let mut buffer = [0u8; 1024];
+    let mut answered = 0usize;
+
+    while Instant::now() < deadline {
+        let queries = collected.matches("\x1b[6n").count();
+        while answered < queries {
+            let Some(column) = replies.get(answered) else {
+                panic!("unexpected cursor query in {collected:?}");
+            };
+            let _ = writer.write_all(format!("\x1b[1;{column}R").as_bytes());
+            answered += 1;
+        }
+        if collected.contains(needle) {
+            return (collected, answered);
+        }
+        let mut pollfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd and one valid read buffer.
+        let ready = unsafe { libc::poll(&mut pollfd, 1, 50) };
+        if ready > 0 {
+            let count = unsafe { libc::read(fd, buffer.as_mut_ptr() as *mut _, buffer.len()) };
+            if count > 0 {
+                collected.push_str(&String::from_utf8_lossy(&buffer[..count as usize]));
+            }
+        }
+    }
+
+    panic!("timed out waiting for {needle:?}; saw {collected:?}");
+}
+
 fn interactive() -> (std::process::Child, std::os::fd::OwnedFd) {
     let pty = openpty(None, None).expect("pty");
     let stdin = unsafe { Stdio::from_raw_fd(pty.slave.try_clone().unwrap().into_raw_fd()) };
@@ -3784,5 +3826,136 @@ fn interactive_startup_keeps_legacy_config_on_no() {
         orig
     );
     assert!(!config.join("config.sharky.bak").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn prompt_with_cursor_session(
+    name: &str,
+) -> (std::process::Child, std::os::fd::OwnedFd, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("sharky-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let config = dir.join("config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.sharky"),
+        "wave prompt \"P> \"\ntide greeting off\n",
+    )
+    .unwrap();
+
+    let pty = openpty(None, None).expect("pty");
+    let stdin = unsafe { Stdio::from_raw_fd(pty.slave.try_clone().unwrap().into_raw_fd()) };
+    let stdout = unsafe { Stdio::from_raw_fd(pty.slave.try_clone().unwrap().into_raw_fd()) };
+    let stderr = unsafe { Stdio::from_raw_fd(pty.slave.try_clone().unwrap().into_raw_fd()) };
+    let child = Command::new(env!("CARGO_BIN_EXE_sharky"))
+        .stdin(stdin)
+        .stdout(stdout)
+        .stderr(stderr)
+        .env("SHARKY_CONFIG", config)
+        .env("SHARKY_NO_MIGRATE_PROMPT", "1")
+        .env("TERM", "xterm-256color")
+        .env("HOME", &dir)
+        .spawn()
+        .expect("spawn sharky");
+    (child, pty.master, dir)
+}
+
+#[test]
+fn prompt_starts_on_a_fresh_line_after_output_without_a_newline() {
+    let (mut child, master, dir) = prompt_with_cursor_session("fresh-line");
+    let fd = master.as_raw_fd();
+    let mut writer =
+        unsafe { std::fs::File::from_raw_fd(master.try_clone().unwrap().into_raw_fd()) };
+
+    let (start, answered) =
+        read_until_with_cursor_replies(fd, &mut writer, "P> ", &[1], Duration::from_secs(5));
+    assert_eq!(
+        answered, 1,
+        "startup prompt did not query the cursor: {start:?}"
+    );
+    assert!(
+        !start.contains("\r\n"),
+        "a fresh line should not gain a blank line before the prompt: {start:?}"
+    );
+
+    writer.write_all(b"printf \"I LOVE U\"\r").unwrap();
+    let (after, answered) =
+        read_until_with_cursor_replies(fd, &mut writer, "P> ", &[9], Duration::from_secs(5));
+    assert_eq!(answered, 1, "next prompt did not query the cursor: {after:?}");
+    let query = after
+        .find("\x1b[6n")
+        .expect("cursor query after partial output");
+    let prompt = after
+        .find(MARK_PROMPT)
+        .expect("prompt mark after partial output");
+    assert!(
+        query < prompt,
+        "prompt mark came before the cursor query: {after:?}"
+    );
+    let gap = &after[query + "\x1b[6n".len()..prompt];
+    assert!(
+        gap.contains('\n'),
+        "partial output line did not get a newline before the prompt: {gap:?}"
+    );
+
+    writer.write_all(b"echo OK\r").unwrap();
+    let (after, answered) =
+        read_until_with_cursor_replies(fd, &mut writer, "P> ", &[1], Duration::from_secs(5));
+    assert_eq!(
+        answered, 1,
+        "prompt after complete line did not query the cursor: {after:?}"
+    );
+    let query = after
+        .rfind("\x1b[6n")
+        .expect("cursor query after complete line");
+    let prompt = after
+        .rfind(MARK_PROMPT)
+        .expect("prompt mark after complete line");
+    assert!(
+        query < prompt,
+        "prompt mark came before the cursor query: {after:?}"
+    );
+    let gap = &after[query + "\x1b[6n".len()..prompt];
+    assert!(
+        gap.is_empty(),
+        "complete output line gained a blank line before the prompt: {gap:?}"
+    );
+
+    writer.write_all(b"exit\r").unwrap();
+    let _ = child.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cursor_query_keeps_type_ahead_input() {
+    let (mut child, master, dir) = prompt_with_cursor_session("cursor-typeahead");
+    let fd = master.as_raw_fd();
+    let mut writer =
+        unsafe { std::fs::File::from_raw_fd(master.try_clone().unwrap().into_raw_fd()) };
+
+    let _ = read_until_with_cursor_replies(fd, &mut writer, "P> ", &[1], Duration::from_secs(5));
+
+    writer.write_all(b"printf X\r").unwrap();
+    writer.write_all(b"abc").unwrap();
+    let (after, answered) =
+        read_until_with_cursor_replies(fd, &mut writer, "P> ", &[2], Duration::from_secs(5));
+    assert_eq!(answered, 1, "prompt did not query the cursor: {after:?}");
+    let typed = if after.contains("abc") {
+        after
+    } else {
+        let mut typed = after;
+        typed.push_str(&read_until(fd, "abc", Duration::from_secs(5)));
+        typed
+    };
+    let prompt = typed.rfind("P> ").expect("prompt");
+    let input = typed.rfind("abc").expect("type-ahead input");
+    assert!(
+        input > prompt,
+        "type-ahead bytes were lost while reading the cursor reply: {typed:?}"
+    );
+
+    writer.write_all(b"\x03").unwrap();
+    let _ = read_until_with_cursor_replies(fd, &mut writer, "P> ", &[1], Duration::from_secs(5));
+    writer.write_all(b"exit\r").unwrap();
+    let _ = child.wait();
     let _ = std::fs::remove_dir_all(&dir);
 }

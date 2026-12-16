@@ -1,7 +1,10 @@
 use std::cell::UnsafeCell;
+use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use nix::libc;
 
@@ -35,6 +38,54 @@ pub struct RawMode {
 
 static RAW_ACTIVE: AtomicBool = AtomicBool::new(false);
 static ALTERNATE: AtomicBool = AtomicBool::new(false);
+
+/// Bytes read from the terminal while scanning for a query reply that belong
+/// to the user. Every input reader drains this queue before touching fd 0.
+static PENDING_INPUT: Mutex<VecDeque<u8>> = Mutex::new(VecDeque::new());
+
+fn lock_pending() -> std::sync::MutexGuard<'static, VecDeque<u8>> {
+    PENDING_INPUT
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn push_pending(bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    let mut queue = lock_pending();
+    queue.extend(bytes.iter().copied());
+}
+
+fn has_pending_input() -> bool {
+    !lock_pending().is_empty()
+}
+
+fn take_pending_byte() -> Option<u8> {
+    lock_pending().pop_front()
+}
+
+/// Reads one byte from the pending queue or fd 0. `None` means end of input or
+/// an interrupted read, like the direct reads this replaces.
+fn read_input_byte() -> io::Result<Option<u8>> {
+    if let Some(byte) = take_pending_byte() {
+        return Ok(Some(byte));
+    }
+    let mut byte = [0u8; 1];
+    let count = unsafe { libc::read(0, byte.as_mut_ptr() as *mut _, 1) };
+    if count > 0 {
+        return Ok(Some(byte[0]));
+    }
+    if count == 0 {
+        return Ok(None);
+    }
+    let err = io::Error::last_os_error();
+    if err.kind() == io::ErrorKind::Interrupted {
+        Ok(None)
+    } else {
+        Err(err)
+    }
+}
 
 /// The terminal settings captured before raw mode, for the fatal-signal
 /// handler. Interior mutability without `static mut`: the cell is written by
@@ -185,13 +236,10 @@ pub fn read_paste() -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut matched = 0;
     loop {
-        let mut byte = [0u8; 1];
-        let count = unsafe { libc::read(0, byte.as_mut_ptr() as *mut _, 1) };
-        if count <= 0 {
+        let Some(byte) = read_input_byte()? else {
             bytes.extend(MARKER[..matched].iter());
             break;
-        }
-        let byte = byte[0];
+        };
         if matched > 0 && byte == MARKER[matched] {
             matched += 1;
             if matched == MARKER.len() {
@@ -286,33 +334,38 @@ fn wait_for_input(milliseconds: Option<i32>) -> io::Result<Option<()>> {
 }
 
 pub fn read_key_timeout(millis: i32) -> io::Result<Option<Key>> {
-    if wait_for_input(Some(millis))?.is_none() {
+    if !has_pending_input() && wait_for_input(Some(millis))?.is_none() {
         return Ok(None);
     }
     read_key().map(Some)
 }
 
 pub fn read_key() -> io::Result<Key> {
-    // Blocking here must still wake for a notice: the shell waits with the
-    // notice mask open atomically, so a signal delivered between the editor's
-    // flag check and this call cannot be slept through.
-    if wait_for_input(None)?.is_none() {
-        return Ok(Key::Unknown);
-    }
-    let mut byte = [0u8; 1];
-    let count = unsafe { libc::read(0, byte.as_mut_ptr() as *mut _, 1) };
-    if count == 0 {
-        return Ok(Key::Ctrl('d'));
-    }
-    if count < 0 {
-        let err = io::Error::last_os_error();
-        if err.kind() == io::ErrorKind::Interrupted {
+    let byte = if let Some(byte) = take_pending_byte() {
+        byte
+    } else {
+        // Blocking here must still wake for a notice: the shell waits with the
+        // notice mask open atomically, so a signal delivered between the
+        // editor's flag check and this call cannot be slept through.
+        if wait_for_input(None)?.is_none() {
             return Ok(Key::Unknown);
         }
-        return Err(err);
-    }
+        let mut byte = [0u8; 1];
+        let count = unsafe { libc::read(0, byte.as_mut_ptr() as *mut _, 1) };
+        if count == 0 {
+            return Ok(Key::Ctrl('d'));
+        }
+        if count < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                return Ok(Key::Unknown);
+            }
+            return Err(err);
+        }
+        byte[0]
+    };
 
-    let key = match byte[0] {
+    let key = match byte {
         0x03 => Key::Ctrl('c'),
         0x04 => Key::Ctrl('d'),
         0x0c => Key::Ctrl('l'),
@@ -350,12 +403,10 @@ fn read_utf8(first: u8) -> io::Result<Option<char>> {
 
     let mut bytes = vec![first];
     for _ in 0..extra {
-        let mut byte = [0u8; 1];
-        let count = unsafe { libc::read(0, byte.as_mut_ptr() as *mut _, 1) };
-        if count <= 0 {
+        let Some(byte) = read_input_byte()? else {
             return Ok(None);
-        }
-        bytes.push(byte[0]);
+        };
+        bytes.push(byte);
     }
 
     Ok(String::from_utf8(bytes).ok().and_then(|text| text.chars().next()))
@@ -412,6 +463,9 @@ fn read_escape() -> io::Result<Key> {
 }
 
 fn read_byte_with_timeout(milliseconds: i32) -> io::Result<Option<u8>> {
+    if let Some(byte) = take_pending_byte() {
+        return Ok(Some(byte));
+    }
     let mut pollfd = libc::pollfd {
         fd: 0,
         events: libc::POLLIN,
@@ -429,6 +483,120 @@ fn read_byte_with_timeout(milliseconds: i32) -> io::Result<Option<u8>> {
         return Ok(None);
     }
     Ok(Some(byte[0]))
+}
+
+/// Terminal reply to DSR (`CSI 6 n`): `CSI [ ? ] row ; col R`, 1-based.
+fn parse_cursor_reply(bytes: &[u8]) -> Option<(usize, usize)> {
+    let rest = bytes.strip_prefix(b"\x1b[")?;
+    let rest = rest.strip_prefix(b"?")
+        .unwrap_or(rest);
+    let rest = rest.strip_suffix(b"R")?;
+    let split = rest.iter().position(|byte| *byte == b';')?;
+    let parse = |digits: &[u8]| -> Option<usize> {
+        if digits.is_empty() || !digits.iter().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let value: usize = std::str::from_utf8(digits).ok()?.parse().ok()?;
+        (value > 0).then_some(value)
+    };
+    Some((parse(&rest[..split])?, parse(&rest[split + 1..])?))
+}
+
+/// Asks the terminal for the cursor position and returns its 1-based row and
+/// column, or `None` when the terminal does not answer before `timeout`.
+/// Bytes belonging to the user that arrived before the reply are queued for the
+/// key reader instead of being discarded.
+pub fn cursor_position(timeout: Duration) -> Option<(usize, usize)> {
+    if !is_tty(0) || !is_tty(1) || write_stdout("\x1b[6n").is_err() {
+        return None;
+    }
+
+    let deadline = Instant::now() + timeout;
+    let mut candidate = Vec::new();
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            push_pending(&candidate);
+            return None;
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        let millis = remaining.as_millis().clamp(1, i32::MAX as u128) as i32;
+        let mut pollfd = libc::pollfd {
+            fd: 0,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd on the stack.
+        let ready = unsafe { libc::poll(&mut pollfd, 1, millis) };
+        if ready < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            push_pending(&candidate);
+            return None;
+        }
+        if ready == 0 {
+            push_pending(&candidate);
+            return None;
+        }
+
+        let mut byte = [0u8; 1];
+        let count = unsafe { libc::read(0, byte.as_mut_ptr() as *mut _, 1) };
+        if count <= 0 {
+            if count < 0
+                && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+            {
+                continue;
+            }
+            push_pending(&candidate);
+            return None;
+        }
+        let byte = byte[0];
+
+        if candidate.is_empty() {
+            if byte == 0x1b {
+                candidate.push(byte);
+            } else {
+                push_pending(&[byte]);
+            }
+            continue;
+        }
+        if candidate.len() == 1 {
+            if byte == b'[' {
+                candidate.push(byte);
+            } else if byte == 0x1b {
+                push_pending(&candidate);
+                candidate.clear();
+                candidate.push(byte);
+            } else {
+                push_pending(&candidate);
+                candidate.clear();
+                push_pending(&[byte]);
+            }
+            continue;
+        }
+        if byte == b'R' {
+            candidate.push(byte);
+            if let Some(position) = parse_cursor_reply(&candidate) {
+                return Some(position);
+            }
+            push_pending(&candidate);
+            candidate.clear();
+            continue;
+        }
+        let valid = match byte {
+            b'?' => candidate.len() == 2,
+            b'0'..=b'9' | b';' => true,
+            _ => false,
+        };
+        if valid && candidate.len() < 32 {
+            candidate.push(byte);
+        } else {
+            push_pending(&candidate);
+            candidate.clear();
+            push_pending(&[byte]);
+        }
+    }
 }
 
 pub const MARK_PROMPT_START: &str = "\x1b]133;A\x1b\\";
@@ -495,4 +663,22 @@ pub fn read_stdin_lines() -> io::Result<String> {
     let mut text = String::new();
     io::stdin().read_to_string(&mut text)?;
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_cursor_reply;
+
+    #[test]
+    fn cursor_reply_needs_a_positive_row_and_column() {
+        assert_eq!(parse_cursor_reply(b"\x1b[12;34R"), Some((12, 34)));
+        assert_eq!(parse_cursor_reply(b"\x1b[?1;2R"), Some((1, 2)));
+        assert_eq!(parse_cursor_reply(b"\x1b[0;2R"), None);
+        assert_eq!(parse_cursor_reply(b"\x1b[1;0R"), None);
+        assert_eq!(parse_cursor_reply(b"\x1b[12R"), None);
+        assert_eq!(parse_cursor_reply(b"\x1b[12;R"), None);
+        assert_eq!(parse_cursor_reply(b"\x1b[12;34"), None);
+        assert_eq!(parse_cursor_reply(b"\x1b[A"), None);
+        assert_eq!(parse_cursor_reply(b"12;34R"), None);
+    }
 }
