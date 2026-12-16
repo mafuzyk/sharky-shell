@@ -8,6 +8,12 @@ rather than a separate preview track.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-16
+
+### Fixed
+
+- The interactive prompt now starts on a fresh line after command output that does not end with a newline. Sharky queries the terminal cursor column before drawing the prompt, preserves type-ahead input while waiting for the reply, and keeps the OSC 133 prompt mark aligned with the new line.
+
 ## [0.1.3] - 2026-12-09
 
 ### Added

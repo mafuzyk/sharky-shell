@@ -39,10 +39,10 @@ Prefer a source build? [sharky-shell-git](https://aur.archlinux.org/packages/sha
 <details>
 <summary>Other x86-64 Linux systems: try the binary without installing it</summary>
 
-Run this in a fresh directory. The [v0.1.3 release](https://github.com/mafuzyk/sharky-shell/releases/tag/v0.1.3) includes a static musl binary and a SHA-256 checksum.
+Run this in a fresh directory. The [v0.1.4 release](https://github.com/mafuzyk/sharky-shell/releases/tag/v0.1.4) includes a static musl binary and a SHA-256 checksum.
 
 ```sh
-base=https://github.com/mafuzyk/sharky-shell/releases/download/v0.1.3
+base=https://github.com/mafuzyk/sharky-shell/releases/download/v0.1.4
 file=sharky-x86_64-unknown-linux-musl.tar.gz
 curl -fsSLO "$base/$file" &&
   curl -fsSLO "$base/$file.sha256" &&
